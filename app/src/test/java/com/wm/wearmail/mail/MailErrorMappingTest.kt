@@ -1,5 +1,6 @@
 package com.wm.wearmail.mail
 
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -52,5 +53,18 @@ class MailErrorMappingTest {
         val error = AuthenticationFailedExceptionWrapper("LOGIN failed: invalid credentials").toMailError()
         assertTrue(error is MailError.Auth)
         assertTrue(error.message.orEmpty().contains("LOGIN failed"))
+    }
+
+    @Test
+    fun `自定义用户文案优先于类型默认文案`() {
+        // 发信失败场景：「已存为草稿」必须出现在用户看到的文案里，不能被固定默认文案吞掉
+        val saved = MailError.Network("网络不可用，已存为草稿", customUserMessage = "网络不可用，已存为草稿")
+        assertEquals("网络不可用，已存为草稿", saved.userMessage)
+        val timeoutSaved = MailError.Timeout("连接超时，已存为草稿", customUserMessage = "连接超时，已存为草稿")
+        assertEquals("连接超时，已存为草稿", timeoutSaved.userMessage)
+
+        // 未指定自定义文案时保持各类型的默认文案不变
+        assertEquals("网络不可用，已展示本地缓存", MailError.Network("设备当前无网络连接").userMessage)
+        assertEquals("连接超时（超过 10 秒），请检查网络", MailError.Timeout("Read timed out").userMessage)
     }
 }

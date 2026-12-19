@@ -96,6 +96,20 @@ class EmailHtmlDocumentTest {
     }
 
     @Test
+    fun `白色背景模式使用浅色配色`() {
+        val doc = EmailHtmlDocument.build("<p>你好</p>", whiteBackground = true)
+
+        assertTrue(doc, doc.contains("color-scheme:light"))
+        assertTrue("白色背景应覆盖邮件自带 body 背景", doc.contains("background:#ffffff!important"))
+        assertTrue("深色正文保证白底对比度", doc.contains("color:#1a1a1a!important"))
+        assertFalse("不应再使用深色配色", doc.contains("color-scheme:dark"))
+        assertFalse(doc, doc.contains("background:#000"))
+        // 圆屏适配与正文保留不受配色影响
+        assertTrue(doc, doc.contains("padding:78px 20px 92px"))
+        assertTrue(doc, doc.contains("<p>你好</p>"))
+    }
+
+    @Test
     fun `默认屏蔽远程图片`() {
         val doc = EmailHtmlDocument.build("<img src=\"https://tracker.example/pixel.gif\">")
 

@@ -7,11 +7,13 @@ import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.wm.wearmail.core.AppContainer
 import com.wm.wearmail.core.Logs
-import com.wm.wearmail.mail.MailError
+import com.wm.wearmail.mail.toMailError
 import com.wm.wearmail.model.Account
 import com.wm.wearmail.model.Contact
 import com.wm.wearmail.model.SendState
+import com.wm.wearmail.sync.SendOutcome
 import com.wm.wearmail.ui.screen.accounts.AccountFormValidator
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,9 +67,10 @@ data class ComposeMailUiState(
 /**
  * 撰写邮件页 ViewModel。
  *
- * 发送走 [com.wm.wearmail.sync.SyncService.send]：失败时同步引擎会把内容落为草稿，
- * 因此 UI 侧的「重试」优先投递待发送草稿（flushPendingDrafts），
- * 无草稿可投时再直接重发一次。
+ * 发送走 [com.wm.wearmail.sync.SyncService.send]：失败时同步引擎会把内容落为草稿
+ * （同一封内容再次失败会更新同一条草稿，不会重复插入），并通过 [SendOutcome.Failed.draftId]
+ * 把草稿 id 带回；重试时带上同一个草稿 id 继续发，引擎据此复用/清理该草稿。
+ * 若草稿已被后台自动补投成功，重试会直接得到「已发送」，不会重复发信。
  *
  * 隐私：日志只记录账户 id 与异常类型，绝不记录收件人、主题与正文。
  */
@@ -88,6 +91,14 @@ class ComposeMailViewModel(
 
     /** 发送状态机（屏幕据此显示转圈/✓/✗ + 振动） */
     val sendState: StateFlow<SendState> = _sendState.asStateFlow()
+
+    /**
+     * 当前这封内容对应的草稿 id。
+     *
+     * 从草稿进入时为路由传入的 [draftId]；首次发送失败后由 [SendOutcome.Failed.draftId]
+     * 回填。重试时带着它再发，保证「失败多少次都只有一条草稿」，成功后被引擎一并删除。
+     */
+    private var activeDraftId: Long? = draftId
 
     init {
         // 先按预填参数初始化，异步载入账户与草稿后再覆盖
@@ -121,6 +132,7 @@ class ComposeMailViewModel(
      */
     fun resetSession() {
         _sendState.value = SendState.Idle
+        activeDraftId = draftId
         _uiState.update {
             ComposeMailUiState(
                 loading = true,
@@ -175,8 +187,10 @@ class ComposeMailViewModel(
     /**
      * 重试发送。
      *
-     * 先尝试投递待发送草稿（失败时引擎已落盘，避免重复建草稿）；
-     * 若没有可投递的草稿，再退回直接重发当前内容。
+     * 直接把当前内容再发一次（带着 [activeDraftId]，引擎会更新同一条草稿而不是新建）。
+     * 不再用「flushPendingDrafts 返回数量」推断本次是否成功：那样会把别的草稿
+     * 发送成功误判成本封已发送，而且 flush 会把用户其它待发草稿也一并发出去。
+     * 若这封草稿已被后台自动补投成功（草稿行被删除），引擎会直接按已发送返回。
      */
     fun retry() {
         if (_sendState.value == SendState.Sending) return
@@ -186,17 +200,14 @@ class ComposeMailViewModel(
             _sendState.value = SendState.Failure("请先选择发件账户")
             return
         }
-        _sendState.value = SendState.Sending
-        viewModelScope.launch {
-            val flushed = runCatching { container.sync.flushPendingDrafts() }.getOrDefault(0)
-            if (flushed > 0) {
-                Logs.i(TAG, "重试成功：已投递 $flushed 封待发送草稿")
-                draftId?.let { id -> runCatching { container.drafts.delete(id) } }
-                _sendState.value = SendState.Success
-            } else {
-                deliver(accountId, state.to.trim())
-            }
+        val to = state.to.trim()
+        if (!AccountFormValidator.isValidEmail(to)) {
+            _uiState.update { it.copy(error = "收件人邮箱格式不正确") }
+            _sendState.value = SendState.Failure("收件人邮箱格式不正确")
+            return
         }
+        _sendState.value = SendState.Sending
+        viewModelScope.launch { deliver(accountId, to) }
     }
 
     /** 清除发送失败状态（用户关闭错误提示） */
@@ -206,35 +217,36 @@ class ComposeMailViewModel(
 
     private suspend fun deliver(accountId: Long, to: String) {
         val state = _uiState.value
-        val outcome = runCatching {
+        val outcome = try {
             container.sync.send(
                 accountId = accountId,
                 to = to,
                 subject = state.subject.trim(),
                 body = state.body,
+                draftId = activeDraftId,
             )
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (t: Throwable) {
+            val error = t.toMailError("发送失败")
+            Logs.e(TAG, "发送异常 accountId=$accountId error=${error.javaClass.simpleName}")
+            SendOutcome.Failed(error, activeDraftId)
         }
-        outcome.fold(
-            onSuccess = { result ->
-                result.fold(
-                    onSuccess = {
-                        Logs.i(TAG, "发送成功 accountId=$accountId")
-                        // 记录收件人，下次可直接点选
-                        runCatching { container.contacts.record(null, to) }
-                        draftId?.let { id -> runCatching { container.drafts.delete(id) } }
-                        _sendState.value = SendState.Success
-                    },
-                    onFailure = { t ->
-                        Logs.w(TAG, "发送失败 accountId=$accountId error=${t.javaClass.simpleName}")
-                        _sendState.value = SendState.Failure(t.userText("发送失败，内容已存为草稿"))
-                    },
-                )
-            },
-            onFailure = { t ->
-                Logs.e(TAG, "发送异常 accountId=$accountId error=${t.javaClass.simpleName}")
-                _sendState.value = SendState.Failure(t.userText("发送失败，内容已存为草稿"))
-            },
-        )
+        when (outcome) {
+            SendOutcome.Sent -> {
+                activeDraftId = null
+                Logs.i(TAG, "发送成功 accountId=$accountId")
+                // 记录收件人，下次可直接点选
+                runCatching { container.contacts.record(null, to) }
+                _sendState.value = SendState.Success
+            }
+
+            is SendOutcome.Failed -> {
+                activeDraftId = outcome.draftId
+                Logs.w(TAG, "发送失败 accountId=$accountId error=${outcome.error.javaClass.simpleName}")
+                _sendState.value = SendState.Failure(outcome.error.userMessage, outcome.draftId)
+            }
+        }
     }
 
     // ------------------------------------------------------------------
@@ -285,10 +297,6 @@ class ComposeMailViewModel(
             lower.startsWith("转发:")
         return if (alreadyPrefixed) subject else "Re: $subject"
     }
-
-    /** 把异常翻译成中文短句（原始堆栈不展示、不入日志） */
-    private fun Throwable.userText(default: String): String =
-        (this as? MailError)?.userMessage ?: message?.take(60) ?: default
 
     companion object {
         private const val TAG = "ComposeMail"

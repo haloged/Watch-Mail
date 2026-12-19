@@ -1105,6 +1105,10 @@ def check_inapp_update_download(report: Report, root: Path) -> None:
             problems.append("下载器缺少 gh-proxy.com 加速前缀（过慢/失败时的回退消失）")
         if "isTooSlow" not in text:
             problems.append("下载器缺少速度过慢判定（慢速直连不会切换加速）")
+        if "PRIMARY_MIRROR" in text or "rains3.com" in text:
+            problems.append("下载器仍包含已下线的硬编码镜像源（只应保留 GitHub 直连与加速源）")
+        if "DownloadSourcePolicy" not in text or "probeSource" not in text:
+            problems.append("下载器缺少下载前源测速排序（直连超时/过慢时不会切换加速源）")
 
     installer = java_root / "update/ApkInstaller.kt"
     if not installer.exists():

@@ -54,6 +54,7 @@ object ConfigImporter {
         val maxCachedHeaders: Int?,
         val maxCachedBodies: Int?,
         val htmlRenderingEnabled: Boolean?,
+        val htmlWhiteBackgroundEnabled: Boolean?,
         val remoteImagesEnabled: Boolean?,
         val openLinksInBrowser: Boolean?,
         val junkMailMediaEnabled: Boolean?,
@@ -98,6 +99,8 @@ object ConfigImporter {
                 maxCachedHeaders = it.takeIf { o -> o.has("maxCachedHeaders") }?.optInt("maxCachedHeaders"),
                 maxCachedBodies = it.takeIf { o -> o.has("maxCachedBodies") }?.optInt("maxCachedBodies"),
                 htmlRenderingEnabled = it.takeIf { o -> o.has("htmlRenderingEnabled") }?.optBoolean("htmlRenderingEnabled"),
+                htmlWhiteBackgroundEnabled = it.takeIf { o -> o.has("htmlWhiteBackgroundEnabled") }
+                    ?.optBoolean("htmlWhiteBackgroundEnabled"),
                 remoteImagesEnabled = it.takeIf { o -> o.has("remoteImagesEnabled") }?.optBoolean("remoteImagesEnabled"),
                 openLinksInBrowser = it.takeIf { o -> o.has("openLinksInBrowser") }?.optBoolean("openLinksInBrowser"),
                 junkMailMediaEnabled = it.takeIf { o -> o.has("junkMailMediaEnabled") }?.optBoolean("junkMailMediaEnabled"),
@@ -150,6 +153,8 @@ object ConfigImporter {
                     maxCachedHeaders = snapshot.maxCachedHeaders ?: current.maxCachedHeaders,
                     maxCachedBodies = snapshot.maxCachedBodies ?: current.maxCachedBodies,
                     htmlRenderingEnabled = snapshot.htmlRenderingEnabled ?: current.htmlRenderingEnabled,
+                    htmlWhiteBackgroundEnabled = snapshot.htmlWhiteBackgroundEnabled
+                        ?: current.htmlWhiteBackgroundEnabled,
                     remoteImagesEnabled = snapshot.remoteImagesEnabled ?: current.remoteImagesEnabled,
                     openLinksInBrowser = snapshot.openLinksInBrowser ?: current.openLinksInBrowser,
                     junkMailMediaEnabled = snapshot.junkMailMediaEnabled ?: current.junkMailMediaEnabled,

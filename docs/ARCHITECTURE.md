@@ -59,7 +59,7 @@
 | `OAuthTokens` | OAuth2 令牌组（access + refresh + 过期时间），`serialize()` 后整体加密存入 `oauth_token_enc` |
 | `EmailMeta` | 邮件元数据（本地主键 + accountId + folder + uid + 头部字段 + flag） |
 | `EmailBody` | 正文缓存 |
-| `Draft` | 草稿（含 `lastError`，非空表示需重试） |
+| `Draft` | 草稿/未发件箱（表里每一行都是尚未发出的信；`lastError` 仅记录最近一次失败原因，不阻止该草稿被自动补投；发送失败按内容去重，不重复建行） |
 | `MailFolder` / `Contact` / `MailAddress` | 辅助模型 |
 | `SyncReport` / `SyncUiState` / `SendState` | 同步与发送状态 |
 
@@ -123,7 +123,7 @@
 |------|------|
 | 无网络同步 | 直接返回失败，UI **继续展示本地缓存**，顶部显示「网络不可用，已展示本地缓存」 |
 | 无网络打开邮件 | 有缓存直接读缓存；无缓存提示离线 |
-| 发送失败 | **自动存为草稿**（含失败原因），联网后 `flushPendingDrafts()` 自动补投 |
+| 发送失败 | **自动存为草稿**（含失败原因；同一封内容再次失败只更新同一条草稿），联网后 `flushPendingDrafts()` 自动补投全部草稿。是否提醒新邮件只取决于「是否首次同步」，与触发原因无关 |
 | 标记已读/删除失败 | 标记：本地先改、远端失败不回滚；删除：远端成功才删本地 |
 
 ## 4. 安全设计

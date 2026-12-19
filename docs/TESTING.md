@@ -63,24 +63,24 @@ python tools/test_summary.py
 | `PairingPageTest` | 14 | 网页与**服务端解析的契约**：字段名、枚举值（非中文标签）、密码项已合并、主机不得 `required`、无 `novalidate`、token 转义、微软邮箱拦截提示 | 扫码配置（防前端/后端漂移） |
 | `AccountFormValidatorTest` | 18 | 邮箱/端口/主机校验、边界值 | 账户配置 |
 | `InboxRowFormatterTest` | 21 | 发件人/主题截断、空主题、未读角标边界 | 列表项展示 |
-| `EmailHtmlDocumentTest` | 13 | 渲染前清理不可信片段（script/iframe/meta refresh/`javascript:` 伪协议、大小写混写）、注入 viewport 与圆屏内边距、深色适配、默认屏蔽远程图片、超长 HTML 上限与截断 | 邮件 HTML 渲染 |
+| `EmailHtmlDocumentTest` | 14 | 渲染前清理不可信片段（script/iframe/meta refresh/`javascript:` 伪协议、大小写混写）、注入 viewport 与圆屏内边距、深色/白色背景两种配色适配、默认屏蔽远程图片、超长 HTML 上限与截断 | 邮件 HTML 渲染 |
 | `SecretWriteTest` | 5 | 密文列写入意图：`Keep`（不改动）与 `Set(null)`（显式清空）语义分离、`of(update=false)` 恒为 Keep、`Set` 按值相等 | 账户凭据安全（P0 防回归） |
 | `HtmlCacheStateTest` | 8 | 三态映射（SQL NULL / 空串 / 非空文本）、抓取结果写列、往返一致、`resolved` 必须精确等于「不是 UNKNOWN」 | 正文缓存完整性（P1 防回归） |
 | `ProviderPresetsTest` | 6 | Outlook 仅 OAuth2、**OAuth2 为 Outlook 专属（其余预设只含密码类）**、未知预设回退密码类、认证方式列表非空契约、微软个人邮箱域判定（含子域与不误判） | 添加账户（OAuth2 锁定与专属收窄 / 扫码拦截） |
 | `AppVersionTest` | 6 | 语义化版本解析（`v` 前缀/预发布后缀/非法输入）、逐段数值比较（`1.10.0 > 1.9.0`）、解析失败不误报 | 检查更新（版本比较） |
 | `UpdateJsonTest` | 10 | GitHub Releases 响应解析：完整字段、`body=null`、字段缺失/空白、非法 JSON 均安全返回 null；**assets 资产挑选（优先 release 命名、回退首个 APK、拒绝非 https、两个 release 包时排除手机版）** | 检查更新（响应解析 / 应用内下载地址） |
-| `ApkDownloaderTest` | 9 | 加速候选（gh-proxy 前缀只加给 GitHub 链接）、速度过慢判定（窗口未满不判 / 低于 24KB/s 判过慢 / 持平不判）、进度百分比（含未知总大小的 -1 与越界防御）、Release 说明清洗（Markdown 标记、空串、限长截断） | 应用内更新（下载策略与更新日志） |
+| `ApkDownloaderTest` | 14 | 候选来源（仅 GitHub 官方直连 + gh-proxy 前缀只加给 GitHub 链接；已移除第三方镜像）、下载前测速排序（直连达标优先 / 直连超时失败切加速源 / 直连过慢切加速源 / 全部不可用保序兜底）、速度过慢判定（窗口未满不判 / 低于 24KB/s 判过慢 / 持平不判）、进度百分比（含未知总大小的 -1 与越界防御）、Release 说明清洗 | 应用内更新（下载策略与更新日志） |
 | `AuthChoiceTest` | 5 | 两个密码枚举合并为一个「密码/授权码」选项、顺序稳定、选中判定（PASSWORD 与 APP_PASSWORD 都能落到合并项）、任何允许的认证方式都有匹配选项 | 登录方式合并（防选中态丢失） |
 | `PairingExportTest` | 3 | 手表 → 手机配置导出：字段与版本、OAuth2 令牌组（带令牌不带密码）、空列表边界 | 扫码同步到手机 |
 | `OAuthCodeLayoutTest` | 5 | OAuth2 短码字号计算：438 屏 9 位完整显示、大屏字号更大但不超过上限、长度增加字号下降、极短保持上限、非法输入回退（纯函数） | OAuth2 授权面板（438 圆屏适配） |
 | `LogTextTest` | 4 | 日志落盘文本：单行格式（时间/级别/标签）、换行与制表符转义、超长截断、按本地时区生成当天文件名 | 反馈中心（上传日志内容） |
 | `FeedbackLogIdTest` | 3 | 日志号格式 `MMdd-HHmm-XXX`（**13 字符**，手表圆屏单行可完整显示）、随机序号夹紧、维格表创建记录 JSON（字段 ID 与附件结构 token/name/size/mimeType） | 反馈中心（上传日志） |
 | `UploadQuotaPolicyTest` | 8 | 上传风控：首次允许、1 分钟内拒绝（含剩余等待）、恰好满 1 分钟允许、每天 5 次上限、跨天重置（间隔仍生效）、同天累加、时钟回拨不卡死、日期键按本地时区 | 反馈中心（上传日志风控） |
-| `MailErrorMappingTest` | 5 | 异常→MailError 映射：Outlook 的 `User is authenticated but not connected.` 必须翻译成「启用 IMAP / 重新授权」的可操作提示（含大小写变体），普通认证失败保留原文 | 添加账户验证 / 同步错误提示 |
+| `MailErrorMappingTest` | 6 | 异常→MailError 映射：Outlook 的 `User is authenticated but not connected.` 必须翻译成「启用 IMAP / 重新授权」的可操作提示（含大小写变体），普通认证失败保留原文；自定义用户文案（如「已存为草稿」）优先于类型默认文案 | 添加账户验证 / 同步与发送错误提示 |
 | `ConfigExporterTest` | 3 | 配置导出（开发测试）：账户服务器参数完整、**绝不包含凭据**（password/token/oauth 字段）、客户端 ID 只导出是否配置、时间戳格式 | 长按「关于」导出配置 |
 | `ConfigImporterTest` | 3 | 配置导入：导出 JSON 能完整解析回账户与设置（字段闭环）、缺省字段为 null（不覆盖用户现值）、缺少 email 的账户被忽略 | 双击「关于」导入 |
 | `JunkFolderDetectionTest` | 3 | 垃圾文件夹识别：SPECIAL-USE（`\Junk`/`\Spam`）优先、按名称（Junk/Spam/垃圾邮件/广告邮件）、普通文件夹不误判 | 垃圾邮件箱 |
-| **合计** | **325**（另有 phone 模块 `PhoneSyncTest` 7 例） | | |
+| **合计** | **331**（另有 phone 模块 `PhoneSyncTest` 7 例） | | |
 
 ## 4. 静态检查
 
@@ -109,7 +109,7 @@ python tools/test_summary.py
 | 扫码配置 Wi-Fi 前置检查 | `AddAccountViewModel.startPairing` 未做 Wi-Fi 前置检查（用户先看到无二维码的空对话框）；或判定退化为"有没有局域网 IP"（蜂窝网络会误判为可配对） |
 | **交互反馈使用浮层提示** | 添加账户页 / 设置页的提示重新渲染进列表内容：入口与提示处在不同滚动位置时会互相看不见（真机反馈 ×2 的「点击后没有任何提示」）；断言 `ToastHost` 组件存在且两个页面在使用 |
 | **邮件链接开关与外部打开** | 详情页不再消费 `openLinksInBrowser`（开关形同虚设）、WebView 脱离沙箱自行导航（缺 `shouldOverrideUrlLoading` 拦截）、或不再经 `ACTION_VIEW` 交给外部浏览器 |
-| **应用内更新下载链路** | UpdateJson 不再解析 APK 资产（拿不到安装包）、**不再排除手机版 APK（手表包与手机包同时上传时会下错包）**、下载器丢失 gh-proxy 加速前缀或速度过慢判定（慢速直连永不回退）、弹窗未接下载器/安装器、Manifest 缺 `REQUEST_INSTALL_PACKAGES` 或 FileProvider（下载后装不上） |
+| **应用内更新下载链路** | UpdateJson 不再解析 APK 资产（拿不到安装包）、**不再排除手机版 APK（手表包与手机包同时上传时会下错包）**、下载器丢失 gh-proxy 加速前缀或速度过慢判定（慢速直连永不回退）、重新加入已下线的第三方镜像或缺少下载前测速排序、弹窗未接下载器/安装器、Manifest 缺 `REQUEST_INSTALL_PACKAGES` 或 FileProvider（下载后装不上） |
 | **手机配套应用同步链路** | 手表端缺 `PairingExport` / `/export` 路由（手机拉不到配置）；手机模块未在 `:phone` 中声明、Manifest 缺前台服务或通知权限（收信静默失败）；手机端未加密存储凭据（明文落盘）、未做增量收信或未发通知；**手机主界面出现邮件查看调用**（越界提供查看邮件） |
 | **IMAP 客户端身份（RFC 2971）** | `ImapClientImpl` 未在连接后发送 IMAP ID，或只在普通连接发送、IDLE 重连时漏发（**网易 163/126 会拒绝收信：Unsafe Login**）；手机模块复制的实现同样必须包含 |
 | **OAuth2 短码完整显示** | 短码回到固定字号或在窄屏（438×438）被裁切——微软 9 位短码只显示 8 位，用户无法完成授权；断言 `OAuthCodeLayout.fontSizeSp` 被使用且短码单行不换行 |
@@ -413,6 +413,7 @@ python tools/static_checks.py
     （营销邮件/带表格的邮件）：
     - 应先短暂加载，然后正文以 HTML 排版显示（标题变大、颜色/表格保留）；
     - 右上角出现「HTML / 纯文本」胶囊：点击可切换，**切回纯文本后排版消失、内容仍在**；
+    - 默认显示**白色背景（白底深色字）**（设置「邮件正文 → 白色背景」默认开，仅 HTML 开启时出现）；关闭该开关后重开同一封应变为黑底浅色字；
     - 默认**不加载远程图片**（正文里图片位置留空）：这是追踪像素防护，不是缺陷；
       打开「显示远程图片」后重新进入，图片应能显示；
     - **安全自检**：HTML 里的脚本不应执行（可发一封带 `<script>` 的邮件验证页面无异常）；
@@ -470,7 +471,7 @@ python tools/static_checks.py
     - 弹出「发现新版本」时**应展示更新日志**（来自 GitHub Release 说明，Markdown
       标记已被清洗，长文可在日志区内滚动）；
     - 点「立即下载」：弹窗内直接下载（**不跳转浏览器**），显示百分比进度条；
-      直连链路被限速/不可达时应自动切换 gh-proxy 加速（进度区出现「（加速线路）」）；
+      下载前会先测速：直连超时/过慢时自动改走 gh-proxy 加速（进度区出现「（加速线路）」），直连正常时走直连；
     - 下载完成后**自动拉起系统安装器**；首次安装前若提示「安装未知应用」，
       应能跳转到系统授权页，授权后重新下载可完成安装；
     - 下载中点「取消」或关闭弹窗：下载中止，无残留文件（`filesDir/updates/` 下无 `.part`）；
@@ -540,5 +541,5 @@ python tools/static_checks.py
       （新导入的账户**需要重新填密码/授权**；已存在的账户保留原凭据）。
 
 51. **检查更新下载源**：断开 GitHub 访问（或直接观察日志）后点「检查更新 → 下载」：
-    - 应**优先**请求 `https://wearmail.cn-nb2.rains3.com/wearmail-release.apk`；
-    - 该源不可用时才回退 GitHub 直连与 `gh-proxy.com`。
+    - 不应再请求任何第三方镜像源（如 `wearmail.cn-nb2.rains3.com`），候选只有 GitHub 原始地址与 `gh-proxy.com` 加速地址；
+    - 日志应出现「下载前测速 官方直连 / 加速源」两行；直连超时或过慢时实际下载走 `gh-proxy.com`，直连正常时优先直连。

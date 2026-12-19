@@ -70,11 +70,13 @@ data class EmailBody(
 )
 
 /**
- * 本地草稿。
+ * 本地草稿（离线待发件箱）。
  *
- * 对应数据库表 `drafts`；离线时保存，联网后由同步引擎自动投递。
+ * 对应数据库表 `drafts`；发送失败时自动保存，联网后由同步引擎自动补投。
+ * 表里的每一行都代表一封**尚未发出**的信，因此 [lastError] 只记录最近一次
+ * 失败原因（供排障/展示），非空并不会让该草稿退出自动补投队列。
  *
- * @param lastError 上次发送失败原因，非空表示需要重试；为 null 表示待发送
+ * @param lastError 最近一次发送失败原因；null 表示尚未尝试或已清除
  */
 data class Draft(
     val id: Long = 0L,
@@ -84,11 +86,7 @@ data class Draft(
     val body: String,
     val createdAt: Long = 0L,
     val lastError: String? = null,
-) {
-    /** 草稿是否处于「待发送」状态（无错误或错误已被清空） */
-    val isPending: Boolean
-        get() = lastError == null
-}
+)
 
 /**
  * IMAP 文件夹。

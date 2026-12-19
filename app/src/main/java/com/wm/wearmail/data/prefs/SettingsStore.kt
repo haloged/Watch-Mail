@@ -60,6 +60,14 @@ data class AppSettings(
      */
     val htmlRenderingEnabled: Boolean = true,
     /**
+     * HTML 渲染时使用**白色背景**（默认开启）。
+     *
+     * 多数邮件按「白底 + 深色字」排版，手表默认的黑色底会让深色正文难以辨认；
+     * 开启后详情页 HTML 正文采用浅色配色（白底深色字），关闭则维持黑底浅色字。
+     * 仅在「渲染 HTML 邮件」开启时生效。
+     */
+    val htmlWhiteBackgroundEnabled: Boolean = true,
+    /**
      * HTML 渲染时是否允许加载**远程图片**（**默认关闭**）。
      *
      * 远程图片经常被用作追踪像素（打开邮件即向发件人回传"已读 + IP"），

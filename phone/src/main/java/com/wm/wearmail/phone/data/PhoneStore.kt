@@ -27,14 +27,23 @@ class PhoneStore(context: Context) {
     /**
      * 保存一次「扫码同步」的完整结果：账户列表 + OAuth2 客户端 ID。
      *
-     * @return 解析出的账户列表（格式异常时为空列表；已在内部记日志）
+     * **解析失败（非法 JSON / 版本不符）时返回 null 且不改动本机任何配置** ——
+     * 早期实现用 `parseConfig(json).orEmpty()` 后无条件保存，一旦手表返回了
+     * 无法识别的配置（版本不一致、异常响应）就会把已有账户清空覆盖。
+     *
+     * @return 解析出的账户列表；配置格式无法识别时返回 null（保留原配置）
      */
-    fun saveConfig(json: String): List<SyncedAccount> {
-        val clientId = runCatching { JSONObject(json).optString("oauthClientId") }.getOrDefault("")
-        if (clientId.isNotBlank()) {
-            prefs.edit().putString(KEY_OAUTH_CLIENT, clientId).apply()
+    fun saveConfig(json: String): List<SyncedAccount>? {
+        val accounts = SyncedAccount.parseConfig(json) ?: run {
+            Logs.w(TAG, "同步配置格式无法识别，保留本机原有配置")
+            return null
         }
-        val accounts = SyncedAccount.parseConfig(json).orEmpty()
+        // 客户端 ID：仅当响应里带了这个字段时才更新（空白值表示手表端已清空 → 同步清除）；
+        // 老版本响应没有该字段时保留手机端原值，避免误清导致 OAuth 账户无法刷新
+        val root = runCatching { JSONObject(json) }.getOrNull()
+        if (root != null && root.has(FIELD_OAUTH_CLIENT_ID)) {
+            prefs.edit().putString(KEY_OAUTH_CLIENT, root.optString(FIELD_OAUTH_CLIENT_ID).trim()).apply()
+        }
         saveAccounts(accounts)
         return accounts
     }
@@ -115,6 +124,9 @@ class PhoneStore(context: Context) {
         private const val PREFS_NAME = "wearmail_phone"
         private const val KEY_ACCOUNTS = "accounts_v1"
         private const val KEY_OAUTH_CLIENT = "oauth_client_id"
+
+        /** 与手表端 `PairingExport.FIELD_OAUTH_CLIENT_ID` 保持一致 */
+        private const val FIELD_OAUTH_CLIENT_ID = "oauthClientId"
         private const val KEY_NOTIFICATIONS = "notifications_enabled"
         private const val KEY_UID_PREFIX = "last_uid_"
         private const val KEY_SYNC_INTERVAL = "sync_interval_minutes"

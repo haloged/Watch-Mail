@@ -157,6 +157,9 @@ class SmtpClientImpl : SmtpClient {
         return Properties().apply {
             setProperty("mail.transport.protocol", "smtp")
             setProperty("mail.smtp.auth", "true")
+            // 必须显式校验证书主机名：JavaMail 默认只验证书链、不校验主机名，
+            // 任意合法证书都能冒充 SMTP 服务器（中间人可截获发信凭据与正文）
+            setProperty("mail.smtp.ssl.checkserveridentity", "true")
             when (account.smtpSecurity) {
                 MailSecurity.SSL_TLS -> {
                     // 465：建连即 TLS

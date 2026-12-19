@@ -13,32 +13,64 @@ import javax.net.ssl.SSLException
  * 2. 手表屏幕小，必须给出简洁的中文提示；
  * 3. 便于同步引擎统一决策「重试 / 放弃 / 提示重新登录」。
  */
+/**
+ * 邮件层统一错误类型。
+ *
+ * [customUserMessage] 用于在特定场景覆盖默认的通用文案（例如发送失败时提示
+ * 「网络不可用，已存为草稿」——同一种 [Network] 错误在收信与发信场景下的
+ * 用户提示并不相同；仅靠固定文案会把上层精心准备的说明吞掉）。
+ */
 sealed class MailError(
     message: String,
     cause: Throwable? = null,
+    private val customUserMessage: String? = null,
 ) : Exception(message, cause) {
 
     /** 网络不可达、DNS 失败、连接被拒绝等 */
-    class Network(message: String, cause: Throwable? = null) : MailError(message, cause)
+    class Network(
+        message: String,
+        cause: Throwable? = null,
+        customUserMessage: String? = null,
+    ) : MailError(message, cause, customUserMessage)
 
     /** 认证失败：密码/授权码错误，或服务商要求专用密码 */
-    class Auth(message: String, cause: Throwable? = null) : MailError(message, cause)
+    class Auth(
+        message: String,
+        cause: Throwable? = null,
+        customUserMessage: String? = null,
+    ) : MailError(message, cause, customUserMessage)
 
     /** 连接或读写超时 */
-    class Timeout(message: String, cause: Throwable? = null) : MailError(message, cause)
+    class Timeout(
+        message: String,
+        cause: Throwable? = null,
+        customUserMessage: String? = null,
+    ) : MailError(message, cause, customUserMessage)
 
     /** 协议错误：服务器返回了非预期响应 */
-    class Protocol(message: String, cause: Throwable? = null) : MailError(message, cause)
+    class Protocol(
+        message: String,
+        cause: Throwable? = null,
+        customUserMessage: String? = null,
+    ) : MailError(message, cause, customUserMessage)
 
     /** 配置错误：服务器地址/端口/加密方式不正确 */
-    class Config(message: String, cause: Throwable? = null) : MailError(message, cause)
+    class Config(
+        message: String,
+        cause: Throwable? = null,
+        customUserMessage: String? = null,
+    ) : MailError(message, cause, customUserMessage)
 
     /** 未知错误兜底 */
-    class Unknown(message: String, cause: Throwable? = null) : MailError(message, cause)
+    class Unknown(
+        message: String,
+        cause: Throwable? = null,
+        customUserMessage: String? = null,
+    ) : MailError(message, cause, customUserMessage)
 
     /** 面向用户的中文提示（不含服务器内部细节，避免信息过载） */
     val userMessage: String
-        get() = when (this) {
+        get() = customUserMessage?.takeIf { it.isNotBlank() } ?: when (this) {
             is Network -> "网络不可用，已展示本地缓存"
             // 优先展示具体原因（如 Outlook 的「请启用 IMAP」、网易的 Unsafe Login 等），
             // 只有拿不到原因时才退回通用文案 —— 固定文案会把可操作提示吞掉（真机反馈）

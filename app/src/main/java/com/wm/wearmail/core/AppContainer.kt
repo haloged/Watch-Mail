@@ -115,7 +115,7 @@ class AppContainer(val app: Application) {
 
     /**
      * 应用内更新下载器：发现新版本后由「更新弹窗」驱动下载到
-     * `filesDir/updates/`，直连失败或速度过慢时自动切换 gh-proxy 加速。
+     * `filesDir/updates/`，下载前先测速 GitHub 直连与加速源，直连超时或过慢时自动切换 gh-proxy 加速。
      */
     val apkDownloader: ApkDownloader by lazy { HttpApkDownloader() }
 

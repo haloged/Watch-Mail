@@ -48,15 +48,21 @@ object EmailHtmlDocument {
      *
      * @param rawHtml 原始 HTML 正文（来自邮件，不可信）
      * @param allowRemoteImages 是否允许加载远程图片；false 时用 CSS 隐藏 http(s) 图片
+     * @param whiteBackground 是否使用白色背景（浅色配色）：多数邮件按白底深色字排版，
+     *   默认由设置 `htmlWhiteBackgroundEnabled`（默认开启）决定；false 为黑底浅色字的深色适配
      */
-    fun build(rawHtml: String, allowRemoteImages: Boolean = false): String {
+    fun build(
+        rawHtml: String,
+        allowRemoteImages: Boolean = false,
+        whiteBackground: Boolean = false,
+    ): String {
         val sanitized = sanitize(rawHtml)
         return buildString(sanitized.length + 512) {
             append("<!DOCTYPE html><html><head>")
             append("<meta charset=\"utf-8\">")
             append("<meta name=\"viewport\" content=\"width=device-width, initial-scale=1, maximum-scale=1\">")
             append("<style>")
-            append(style(allowRemoteImages))
+            append(style(allowRemoteImages, whiteBackground))
             append("</style></head><body>")
             append(sanitized)
             append("</body></html>")
@@ -79,12 +85,20 @@ object EmailHtmlDocument {
     /**
      * 注入样式。
      *
-     * 说明：圆屏内容区由 Compose 侧留出安全边距，这里只做「不横向溢出」与
-     * 深色主题适配；正文可读性优先（15px / 1.5 行高）。
+     * 圆屏内容区由 Compose 侧留出安全边距，这里只做「不横向溢出」与配色适配；
+     * 正文可读性优先（15px / 1.5 行高）。
+     * - [whiteBackground] = true：白底深色字（浅色配色，`!important` 覆盖邮件自带的 body 背景）；
+     * - false：黑底浅色字（深色适配）。
      */
-    private fun style(allowRemoteImages: Boolean): String = buildString {
-        append(":root{color-scheme:dark}")
-        append("html,body{margin:0;padding:0;background:#000;color:#e8e8e8}")
+    private fun style(allowRemoteImages: Boolean, whiteBackground: Boolean): String = buildString {
+        if (whiteBackground) {
+            append(":root{color-scheme:light}")
+            // 邮件自带的 body 背景/文字样式在文档更靠后，加 !important 才能让白色背景真正生效
+            append("html,body{margin:0;padding:0;background:#ffffff!important;color:#1a1a1a!important}")
+        } else {
+            append(":root{color-scheme:dark}")
+            append("html,body{margin:0;padding:0;background:#000;color:#e8e8e8}")
+        }
         append("body{font-family:sans-serif;font-size:15px;line-height:1.5;")
         // 内边距按 466px 圆屏的固定占用给出（单位是 CSS px，WebView 视口 = dp）：
         // 上 78 留出返回按钮与顶部圆弧，下 92 留出底部操作栏，左右 20 避免贴边被圆弧切到。
@@ -93,11 +107,17 @@ object EmailHtmlDocument {
         append("img{max-width:100%!important;height:auto!important}")
         append("table{max-width:100%!important;border-collapse:collapse}")
         append("td,th{word-break:break-word}")
-        append("a{color:#8ab4f8}")
+        append(if (whiteBackground) "a{color:#0b57d0}" else "a{color:#8ab4f8}")
         append("h1,h2,h3,h4{font-size:17px;margin:8px 0 4px}")
-        append("blockquote{margin:6px 0 6px 8px;padding-left:8px;border-left:2px solid #444;color:#bdbdbd}")
-        append("pre,code{white-space:pre-wrap;word-break:break-word;font-size:13px}")
-        append("hr{border:0;border-top:1px solid #333}")
+        if (whiteBackground) {
+            append("blockquote{margin:6px 0 6px 8px;padding-left:8px;border-left:2px solid #c4c4c4;color:#555555}")
+            append("pre,code{white-space:pre-wrap;word-break:break-word;font-size:13px}")
+            append("hr{border:0;border-top:1px solid #cccccc}")
+        } else {
+            append("blockquote{margin:6px 0 6px 8px;padding-left:8px;border-left:2px solid #444;color:#bdbdbd}")
+            append("pre,code{white-space:pre-wrap;word-break:break-word;font-size:13px}")
+            append("hr{border:0;border-top:1px solid #333}")
+        }
         if (!allowRemoteImages) {
             // 只隐藏远程图（http/https），保留 data: 内联图；未加载的图片会变成空白框，很难看
             append("img[src^=\"http\"]{display:none}")

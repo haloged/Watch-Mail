@@ -79,6 +79,10 @@ class SettingsStoreImpl(context: Context) : SettingsStore {
             microsoftOAuthClientId = prefs.getString(KEY_MS_CLIENT_ID, defaults.microsoftOAuthClientId).orEmpty(),
             microsoftOAuthTenant = prefs.getString(KEY_MS_TENANT, defaults.microsoftOAuthTenant).orEmpty(),
             htmlRenderingEnabled = prefs.getBoolean(KEY_HTML_RENDER, defaults.htmlRenderingEnabled),
+            htmlWhiteBackgroundEnabled = prefs.getBoolean(
+                KEY_HTML_WHITE_BG,
+                defaults.htmlWhiteBackgroundEnabled,
+            ),
             remoteImagesEnabled = prefs.getBoolean(KEY_REMOTE_IMAGES, defaults.remoteImagesEnabled),
             openLinksInBrowser = prefs.getBoolean(KEY_OPEN_LINKS, defaults.openLinksInBrowser),
             junkMailMediaEnabled = prefs.getBoolean(KEY_JUNK_MEDIA, defaults.junkMailMediaEnabled),
@@ -98,6 +102,7 @@ class SettingsStoreImpl(context: Context) : SettingsStore {
             .putString(KEY_MS_CLIENT_ID, settings.microsoftOAuthClientId)
             .putString(KEY_MS_TENANT, settings.microsoftOAuthTenant)
             .putBoolean(KEY_HTML_RENDER, settings.htmlRenderingEnabled)
+            .putBoolean(KEY_HTML_WHITE_BG, settings.htmlWhiteBackgroundEnabled)
             .putBoolean(KEY_REMOTE_IMAGES, settings.remoteImagesEnabled)
             .putBoolean(KEY_OPEN_LINKS, settings.openLinksInBrowser)
             .putBoolean(KEY_JUNK_MEDIA, settings.junkMailMediaEnabled)
@@ -124,6 +129,7 @@ class SettingsStoreImpl(context: Context) : SettingsStore {
 
         /** 正文渲染：是否渲染 HTML、是否允许加载远程图片、是否用浏览器打开链接 */
         private const val KEY_HTML_RENDER = "html_rendering_enabled"
+        private const val KEY_HTML_WHITE_BG = "html_white_background_enabled"
         private const val KEY_REMOTE_IMAGES = "remote_images_enabled"
         private const val KEY_OPEN_LINKS = "open_links_in_browser"
         private const val KEY_JUNK_MEDIA = "junk_mail_media_enabled"

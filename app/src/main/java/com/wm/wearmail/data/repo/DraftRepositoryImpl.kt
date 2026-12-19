@@ -54,6 +54,15 @@ class DraftRepositoryImpl(private val db: MailDatabase) : DraftRepository {
         draftDao.queryById(id)
     }
 
+    override suspend fun findMatchingUnsent(
+        accountId: Long,
+        to: String,
+        subject: String,
+        body: String,
+    ): Draft? = withContext(Dispatchers.IO) {
+        draftDao.findMatchingUnsent(accountId, to, subject, body)
+    }
+
     override suspend fun delete(id: Long) = withContext(Dispatchers.IO) {
         draftDao.delete(id)
         bumpVersion()
@@ -64,7 +73,8 @@ class DraftRepositoryImpl(private val db: MailDatabase) : DraftRepository {
         draftDao.markError(id, error)
         bumpVersion()
         // 只记录「有错误 / 错误已清除」，不打印错误文本中可能包含的服务器回显内容之外的细节
-        Logs.d(TAG, if (error == null) "草稿 $id 错误已清除，重新进入待发送队列" else "草稿 $id 标记为发送失败")
+        // 注意：error 非空不会阻止该草稿在下次同步时继续被自动补投（见 DraftDao.queryPending）
+        Logs.d(TAG, if (error == null) "草稿 $id 错误已清除" else "草稿 $id 标记为发送失败（仍待补投）")
     }
 
     override suspend fun pending(): List<Draft> = withContext(Dispatchers.IO) {

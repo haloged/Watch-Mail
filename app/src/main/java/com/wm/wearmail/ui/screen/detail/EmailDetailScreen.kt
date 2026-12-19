@@ -123,6 +123,14 @@ fun EmailDetailScreen(
         if (uiState.deleted) onBack()
     }
 
+    // 删除失败（离线/服务器拒绝等）用浮层提示，不再静默无反应；提示后清除一次性状态
+    LaunchedEffect(uiState.deleteError) {
+        uiState.deleteError?.let { reason ->
+            toast = reason
+            vm.clearDeleteError()
+        }
+    }
+
     val mail = uiState.mail
 
     CircularScreen(modifier = Modifier.fillMaxSize()) {
@@ -173,6 +181,8 @@ fun EmailDetailScreen(
                         // 「垃圾邮件加载图片与链接」单独开启后才放行（防钓鱼/追踪）
                         allowRemoteImages = uiState.remoteImagesEnabled &&
                             (!isJunk || uiState.junkMailMediaEnabled),
+                        // 白色背景只是可读性（白底深色字），垃圾邮件同样按用户设置生效
+                        whiteBackground = uiState.htmlWhiteBackgroundEnabled,
                         openLinksInBrowser = uiState.openLinksInBrowser &&
                             (!isJunk || uiState.junkMailMediaEnabled),
                         // 打开失败（没有浏览器/被系统拦截）：浮层提示，而不是静默无反应
@@ -573,6 +583,8 @@ private val HTML_TOGGLE_PADDING = 46.dp
 private fun HtmlBodyView(
     html: String,
     allowRemoteImages: Boolean,
+    /** 是否使用白色背景（白底深色字）；与设置 `htmlWhiteBackgroundEnabled` 同步 */
+    whiteBackground: Boolean,
     openLinksInBrowser: Boolean,
     onOpenLinkFailed: () -> Unit,
     modifier: Modifier = Modifier,
@@ -582,8 +594,12 @@ private fun HtmlBodyView(
     // 开关值与回调，否则用户切换设置后要离开重进详情页才生效
     val latestOpenLinks = rememberUpdatedState(openLinksInBrowser)
     val latestOnFailed = rememberUpdatedState(onOpenLinkFailed)
-    val document = remember(html, allowRemoteImages) {
-        EmailHtmlDocument.build(html, allowRemoteImages = allowRemoteImages)
+    val document = remember(html, allowRemoteImages, whiteBackground) {
+        EmailHtmlDocument.build(
+            html,
+            allowRemoteImages = allowRemoteImages,
+            whiteBackground = whiteBackground,
+        )
     }
 
     val webView = remember {
@@ -596,7 +612,10 @@ private fun HtmlBodyView(
             settings.defaultTextEncodingName = "utf-8"
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
-            setBackgroundColor(android.graphics.Color.BLACK)
+            // 初始底色与白色背景设置一致（后续切换由 LaunchedEffect 更新）
+            setBackgroundColor(
+                if (whiteBackground) android.graphics.Color.WHITE else android.graphics.Color.BLACK,
+            )
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(
                     view: WebView?,
@@ -618,8 +637,12 @@ private fun HtmlBodyView(
         }
     }
 
-    // blockNetworkLoads 只在加载前生效，因此切换「显示远程图片」时重新加载文档
-    LaunchedEffect(document, allowRemoteImages) {
+    // blockNetworkLoads 只在加载前生效，因此切换「显示远程图片」时重新加载文档；
+    // 白色背景切换时同步改 WebView 底色（否则白底文档周围/加载中会露黑底）
+    LaunchedEffect(document, allowRemoteImages, whiteBackground) {
+        webView.setBackgroundColor(
+            if (whiteBackground) android.graphics.Color.WHITE else android.graphics.Color.BLACK,
+        )
         webView.settings.blockNetworkLoads = !allowRemoteImages
         webView.loadDataWithBaseURL(null, document, "text/html", "utf-8", null)
     }

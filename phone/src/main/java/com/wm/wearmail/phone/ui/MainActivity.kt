@@ -134,12 +134,17 @@ private fun PhoneApp() {
             fetched.fold(
                 onSuccess = { json ->
                     val parsed = store.saveConfig(json)
-                    accounts = parsed
-                    message = when {
-                        parsed.isEmpty() -> "已连接，但没有可同步的账户（请在手表上确认账户配置）"
-                        else -> "已同步 ${parsed.size} 个账户，手机将开始收信并发出通知"
+                    if (parsed == null) {
+                        // 配置格式无法识别：不改动已有账户，并明确告知（而不是假装同步成功）
+                        message = "同步失败：手表返回的配置无法识别，请确认手机与手表版本一致后重试"
+                    } else {
+                        accounts = parsed
+                        message = when {
+                            parsed.isEmpty() -> "已连接，但没有可同步的账户（请在手表上确认账户配置）"
+                            else -> "已同步 ${parsed.size} 个账户，手机将开始收信并发出通知"
+                        }
+                        if (parsed.isNotEmpty()) MailSyncService.start(context)
                     }
-                    if (parsed.isNotEmpty()) MailSyncService.start(context)
                 },
                 onFailure = {
                     message = "同步失败：请确认手机与手表在同一 Wi-Fi，" +

@@ -65,6 +65,7 @@ object ConfigExporter {
             put("maxCachedHeaders", settings.maxCachedHeaders)
             put("maxCachedBodies", settings.maxCachedBodies)
             put("htmlRenderingEnabled", settings.htmlRenderingEnabled)
+            put("htmlWhiteBackgroundEnabled", settings.htmlWhiteBackgroundEnabled)
             put("remoteImagesEnabled", settings.remoteImagesEnabled)
             put("openLinksInBrowser", settings.openLinksInBrowser)
             // 签名可能包含个人信息：只记录长度，不导出内容

@@ -483,8 +483,12 @@ class ImapClientImpl : ImapClient {
             setProperty("mail.store.protocol", protocol)
             // 两种协议的加密参数都写上，实际生效的取决于上面的协议
             setProperty("mail.imaps.ssl.enable", "true")
+            // 必须显式校验证书主机名：JavaMail 默认只验证书链、不校验主机名，
+            // 任意合法证书都能冒充邮件服务器（中间人可截获密码/授权码/令牌）
+            setProperty("mail.imaps.ssl.checkserveridentity", "true")
             setProperty("mail.imap.starttls.enable", "true")
             setProperty("mail.imap.starttls.required", "true")
+            setProperty("mail.imap.ssl.checkserveridentity", "true")
             if (account.imapSecurity == MailSecurity.NONE) {
                 // 企业内网自建服务器可能完全不加密，此时不能强制 STARTTLS
                 setProperty("mail.imap.starttls.enable", "false")

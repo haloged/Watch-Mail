@@ -313,6 +313,31 @@ class SettingsViewModel(private val container: AppContainer) : ViewModel() {
         }
     }
 
+    /**
+     * 开关「HTML 白色背景」。
+     *
+     * 默认开启：多数邮件按白底深色字排版；关闭后 HTML 正文维持黑底浅色字。
+     * 仅在「渲染 HTML 邮件」开启时有意义（详情页即时生效，无需重新下载正文）。
+     */
+    fun setHtmlWhiteBackground(enabled: Boolean) {
+        viewModelScope.launch {
+            val ok = runCatching {
+                container.settings.update { it.copy(htmlWhiteBackgroundEnabled = enabled) }
+            }.isSuccess
+            Logs.i(TAG, "HTML 白色背景开关：$enabled")
+            _events.tryEmit(
+                if (ok) {
+                    SettingsEvent.Message(
+                        if (enabled) "已开启白色背景" else "已关闭白色背景（深色底）",
+                        success = true,
+                    )
+                } else {
+                    SettingsEvent.Message("设置失败", false)
+                },
+            )
+        }
+    }
+
     /** 开关「显示远程图片」（仅在 HTML 渲染开启时有意义） */
     /** 垃圾邮件是否允许加载图片与打开链接（默认关闭，防钓鱼/追踪） */
     fun setJunkMailMedia(enabled: Boolean) {

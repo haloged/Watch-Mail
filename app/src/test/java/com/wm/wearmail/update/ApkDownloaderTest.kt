@@ -13,31 +13,92 @@ import org.junit.Test
  */
 class ApkDownloaderTest {
 
-    // ---------------- DownloadUrls：加速候选 ----------------
+    // ---------------- DownloadUrls：候选来源（官方直连 + 加速源） ----------------
 
     @Test
-    fun `官方镜像排第一，github 直连与代理随后`() {
+    fun `github 链接候选为官方直连与加速源`() {
         val url = "https://github.com/haloged/Watch-Mail/releases/download/v1.2.5/wearmail-release.apk"
         assertEquals(
-            listOf(DownloadUrls.PRIMARY_MIRROR, url, DownloadUrls.PROXY_PREFIX + url),
+            listOf(url, DownloadUrls.PROXY_PREFIX + url),
             DownloadUrls.candidates(url),
         )
     }
 
     @Test
-    fun `非 github 链接：镜像 + 原始地址（无代理）`() {
+    fun `非 github 链接只有原始地址（不拼代理）`() {
         val url = "https://example.com/app.apk"
-        assertEquals(listOf(DownloadUrls.PRIMARY_MIRROR, url), DownloadUrls.candidates(url))
+        assertEquals(listOf(url), DownloadUrls.candidates(url))
         assertFalse(DownloadUrls.isAccelerable(url))
     }
 
     @Test
-    fun `官方镜像就是需求指定的地址且优先`() {
-        assertEquals(
-            "https://wearmail.cn-nb2.rains3.com/wearmail-release.apk",
-            DownloadUrls.PRIMARY_MIRROR,
+    fun `已移除硬编码第三方镜像源`() {
+        val url = "https://github.com/haloged/Watch-Mail/releases/download/v1.2.5/wearmail-release.apk"
+        val candidates = DownloadUrls.candidates(url)
+        assertTrue(candidates.none { it.contains("rains3.com") })
+        assertEquals(url, candidates.first())
+        assertEquals(2, candidates.size)
+    }
+
+    // ---------------- DownloadSourcePolicy：下载前测速排序 ----------------
+
+    private fun probe(url: String, reachable: Boolean, bytes: Long, ms: Long) =
+        DownloadSourcePolicy.SourceProbe(url, reachable, bytes, ms)
+
+    @Test
+    fun `直连速度达标时直连优先`() {
+        val direct = "https://github.com/a/app.apk"
+        val proxy = DownloadUrls.PROXY_PREFIX + direct
+        val ranked = DownloadSourcePolicy.rank(
+            listOf(direct, proxy),
+            mapOf(
+                direct to probe(direct, reachable = true, bytes = 100_000, ms = 1_000), // 100KB/s
+                proxy to probe(proxy, reachable = true, bytes = 300_000, ms = 1_000),
+            ),
         )
-        assertEquals(DownloadUrls.PRIMARY_MIRROR, DownloadUrls.candidates("https://x.test/a.apk").first())
+        assertEquals(listOf(direct, proxy), ranked)
+    }
+
+    @Test
+    fun `直连连接超时或失败时加速源排第一`() {
+        val direct = "https://github.com/a/app.apk"
+        val proxy = DownloadUrls.PROXY_PREFIX + direct
+        val ranked = DownloadSourcePolicy.rank(
+            listOf(direct, proxy),
+            mapOf(
+                direct to probe(direct, reachable = false, bytes = 0, ms = 4_000),
+                proxy to probe(proxy, reachable = true, bytes = 20_000, ms = 1_000),
+            ),
+        )
+        assertEquals(listOf(proxy, direct), ranked)
+    }
+
+    @Test
+    fun `直连过慢（低于阈值）时切换加速源`() {
+        val direct = "https://github.com/a/app.apk"
+        val proxy = DownloadUrls.PROXY_PREFIX + direct
+        val ranked = DownloadSourcePolicy.rank(
+            listOf(direct, proxy),
+            mapOf(
+                direct to probe(direct, reachable = true, bytes = 10_000, ms = 1_000), // 10KB/s < 24KB/s
+                proxy to probe(proxy, reachable = true, bytes = 50_000, ms = 1_000),
+            ),
+        )
+        assertEquals(listOf(proxy, direct), ranked)
+    }
+
+    @Test
+    fun `两个源都不可用时保持原始顺序兜底`() {
+        val direct = "https://github.com/a/app.apk"
+        val proxy = DownloadUrls.PROXY_PREFIX + direct
+        val ranked = DownloadSourcePolicy.rank(
+            listOf(direct, proxy),
+            mapOf(
+                direct to probe(direct, reachable = false, bytes = 0, ms = 4_000),
+                proxy to probe(proxy, reachable = false, bytes = 0, ms = 100),
+            ),
+        )
+        assertEquals(listOf(direct, proxy), ranked)
     }
 
     // ---------------- DownloadPolicy：速度判定 ----------------

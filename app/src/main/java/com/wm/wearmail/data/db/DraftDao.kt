@@ -44,18 +44,45 @@ class DraftDao(private val db: MailDatabase) {
             .use { c -> c.mapRows(::mapDraft) }
     }
 
-    /** 待发送草稿（`last_error IS NULL`），按创建时间升序保证先存先发 */
+    /**
+     * 未发出的草稿（按创建时间升序保证先存先发）。
+     *
+     * **所有草稿都必须参与自动补投**：`drafts` 表里只有「发送失败后未发出的信」，
+     * `last_error` 仅记录最近一次失败原因，不能作为排除条件 ——
+     * 否则发送失败写入了非空 `last_error` 的草稿永远不会被补投（历史缺陷）。
+     */
     fun queryPending(): List<Draft> = db.read { d ->
         d.query(
             DraftsTable.NAME,
             PROJECTION,
-            "${DraftsTable.LAST_ERROR} IS NULL",
             null,
             null,
             null,
-            "${DraftsTable.CREATED_AT} ASC",
+            null,
+            "${DraftsTable.CREATED_AT} ASC, ${DraftsTable.ID} ASC",
         ).use { c -> c.mapRows(::mapDraft) }
     }
+
+    /**
+     * 查找同一封未发出内容的已有草稿（账户、收件人、主题、正文全部一致）。
+     *
+     * 用于发送失败落草稿时去重：同一封内容在同一次或多次发送尝试中失败，
+     * 只应更新那一条草稿的失败原因，而不是每失败一次就插入一条新草稿。
+     */
+    fun findMatchingUnsent(accountId: Long, to: String, subject: String, body: String): Draft? =
+        db.read { d ->
+            d.query(
+                DraftsTable.NAME,
+                PROJECTION,
+                "${DraftsTable.ACCOUNT_ID} = ? AND ${DraftsTable.TO_ADDRESSES} = ? " +
+                    "AND ${DraftsTable.SUBJECT} = ? AND ${DraftsTable.BODY} = ?",
+                arrayOf(accountId.toString(), to, subject, body),
+                null,
+                null,
+                "${DraftsTable.ID} DESC",
+                "1",
+            ).use { c -> if (c.moveToFirst()) mapDraft(c) else null }
+        }
 
     /** 按主键查询草稿 */
     fun queryById(id: Long): Draft? = db.read { d ->

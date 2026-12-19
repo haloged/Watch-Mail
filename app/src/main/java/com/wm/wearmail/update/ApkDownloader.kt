@@ -3,6 +3,9 @@ package com.wm.wearmail.update
 import com.wm.wearmail.core.Logs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -56,20 +59,18 @@ interface ApkDownloader {
 /**
  * 下载地址策略（纯函数，可单元测试）。
  *
- * 加速源固定为 `https://gh-proxy.com/`（前缀式代理，拼在完整原始 URL 前）。
- * 只对 GitHub 系域名做加速：其它域名（含加速源本身）不重复拼前缀。
+ * 只保留两类来源：
+ * 1. GitHub 官方直连地址（Release 资产原始 URL）；
+ * 2. gh-proxy 加速地址（`https://gh-proxy.com/` + 原始 URL）。
+ *
+ * 实际下载顺序不是固定的：下载前会先分别对两类来源做小流量测速，
+ * 由 [DownloadSourcePolicy.rank] 决定「直连优先」还是「加速源优先」。
+ * （旧版本写死的第三方镜像源已移除，不再作为下载地址。）
  */
 object DownloadUrls {
 
-    /** 加速前缀（需求指定） */
+    /** 加速前缀（GitHub 官方直连超时/过慢时的加速源） */
     const val PROXY_PREFIX = "https://gh-proxy.com/"
-
-    /**
-     * 官方 CDN 镜像：**第一优先级**下载源（国内访问稳定）。
-     *
-     * 只有这里连不上/下载失败时才回退 GitHub 直连与 gh-proxy 加速（见 [candidates]）。
-     */
-    const val PRIMARY_MIRROR = "https://wearmail.cn-nb2.rains3.com/wearmail-release.apk"
 
     /** 是否属于可加速的 GitHub 链接（asset 会 302 到 objects.githubusercontent.com） */
     fun isAccelerable(url: String): Boolean =
@@ -78,19 +79,87 @@ object DownloadUrls {
             url.startsWith("https://release-assets.githubusercontent.com/")
 
     /**
-     * 候选下载地址，按优先级：
-     * 1. **官方镜像**（[PRIMARY_MIRROR]）——国内最稳；
-     * 2. GitHub 原始地址（直连）；
-     * 3. gh-proxy 加速（仅 GitHub 链接）。
+     * 候选下载地址（原始优先级）：
+     * 1. GitHub 原始地址（直连）；
+     * 2. gh-proxy 加速（仅 GitHub 链接）。
      */
     fun candidates(url: String): List<String> {
-        val list = mutableListOf(PRIMARY_MIRROR)
-        if (url.isNotBlank() && url !in list) list += url
+        val list = mutableListOf<String>()
+        if (url.isNotBlank()) list += url
         if (isAccelerable(url)) {
             val proxied = PROXY_PREFIX + url
             if (proxied !in list) list += proxied
         }
         return list
+    }
+}
+
+/**
+ * 下载源测速与排序策略（纯函数，可单元测试）。
+ *
+ * 需求：下载前先测 GitHub 官方直连与加速源的速度；直连连接超时、失败或过慢时
+ * 切换到加速源。判定规则：
+ * - `reachable`：HTTP 2xx 且确实读到数据；
+ * - `fastEnough`：可达且平均速度不低于 [DownloadPolicy.MIN_SPEED_BYTES_PER_SEC]；
+ * - 直连「快」→ 维持原顺序（直连第一，加速源作为下载中途变慢/失败的兜底）；
+ * - 直连超时 / 失败 / 过慢 → 把可达的加速源排到第一（即使其速度也一般，
+ *   总比已判定过慢的直连更值得先试）；
+ * - 都没有可用探测结果 → 维持原顺序逐个尝试。
+ */
+object DownloadSourcePolicy {
+
+    /** 测速最多读取的字节数：首 128KB 足以区分「能下」与「超时/极慢」 */
+    const val PROBE_MAX_BYTES: Int = 128 * 1024
+
+    /** 测速请求连接超时（直连被墙时尽快判定超时并切加速源） */
+    const val PROBE_CONNECT_TIMEOUT_MS: Int = 4_000
+
+    /** 测速请求读超时 */
+    const val PROBE_READ_TIMEOUT_MS: Int = 4_000
+
+    /** 单次测速的最长观察时间：到点仍未读满也按已读字节计速 */
+    const val PROBE_MAX_DURATION_MS: Long = 2_500L
+
+    /**
+     * 单个源的测速结果。
+     *
+     * @param reachable HTTP 2xx 且读到至少 1 字节
+     * @param bytesRead 测速窗口内实际读到的字节数
+     * @param elapsedMillis 从发起连接到读完/中止的总耗时（至少 1ms，避免除零）
+     */
+    data class SourceProbe(
+        val url: String,
+        val reachable: Boolean,
+        val bytesRead: Long,
+        val elapsedMillis: Long,
+    ) {
+        /** 平均吞吐（字节/秒） */
+        val speedBytesPerSec: Long
+            get() = if (!reachable || elapsedMillis <= 0L) 0L else bytesRead * 1_000L / elapsedMillis
+
+        /** 可达且速度达到可接受阈值 */
+        val fastEnough: Boolean
+            get() = reachable && speedBytesPerSec >= DownloadPolicy.MIN_SPEED_BYTES_PER_SEC
+    }
+
+    /**
+     * 依据测速结果给出实际下载顺序。
+     *
+     * @param candidates 原始候选（第一个是 GitHub 直连，第二个通常是加速源）
+     * @param probes url → 测速结果（缺失视为不可达）
+     */
+    fun rank(candidates: List<String>, probes: Map<String, SourceProbe>): List<String> {
+        if (candidates.size <= 1) return candidates
+        val direct = probes[candidates.first()]
+        if (direct?.fastEnough == true) return candidates
+
+        // 直连超时 / 失败 / 过慢：优先尝试可达的备用源（加速源）
+        val fallback = candidates.drop(1).firstOrNull { probes[it]?.reachable == true }
+        return if (fallback != null) {
+            listOf(fallback) + candidates.filter { it != fallback }
+        } else {
+            candidates
+        }
     }
 }
 
@@ -145,7 +214,13 @@ class HttpApkDownloader : ApkDownloader {
         onProgress: (DownloadProgress) -> Unit,
     ): DownloadResult = withContext(Dispatchers.IO) {
         val candidates = DownloadUrls.candidates(url)
-        for ((index, candidate) in candidates.withIndex()) {
+        if (candidates.isEmpty()) return@withContext DownloadResult.Failed("下载地址为空，请稍后重试")
+
+        // 下载前先对官方直连与加速源分别测速：直连超时/失败/过慢时把加速源排到第一
+        val probes = probeAll(candidates)
+        logProbeSummary(probes)
+        val ranked = DownloadSourcePolicy.rank(candidates, probes)
+        for ((index, candidate) in ranked.withIndex()) {
             val viaProxy = candidate.startsWith(DownloadUrls.PROXY_PREFIX)
             val ok = try {
                 downloadFrom(candidate, target, viaProxy, onProgress)
@@ -156,9 +231,90 @@ class HttpApkDownloader : ApkDownloader {
                 false
             }
             if (ok) return@withContext DownloadResult.Success(target)
-            // 失败/过慢 → 继续下一个候选（通常是 gh-proxy 加速源）
+            // 失败/中途过慢 → 继续下一个候选（通常是另一个来源）
         }
         DownloadResult.Failed("下载失败，请检查网络连接后重试")
+    }
+
+    /**
+     * 并发测速全部候选源（每个源只读首 [DownloadSourcePolicy.PROBE_MAX_BYTES] 字节）。
+     *
+     * 并发的原因：直连可能卡到连接超时（4 秒），串行会让总等待翻倍；
+     * 两者同时探，最慢也只等一个探测超时。
+     */
+    private suspend fun probeAll(candidates: List<String>): Map<String, DownloadSourcePolicy.SourceProbe> =
+        coroutineScope {
+            candidates.map { candidate ->
+                async { candidate to probeSource(candidate) }
+            }.awaitAll().toMap()
+        }
+
+    /** 对单个源做小流量测速；超时/异常一律按「不可达」返回，不抛给上层 */
+    private fun probeSource(url: String): DownloadSourcePolicy.SourceProbe {
+        val viaProxy = url.startsWith(DownloadUrls.PROXY_PREFIX)
+        val startedNs = System.nanoTime()
+        val connection = try {
+            (URL(url).openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                connectTimeout = DownloadSourcePolicy.PROBE_CONNECT_TIMEOUT_MS
+                readTimeout = DownloadSourcePolicy.PROBE_READ_TIMEOUT_MS
+                instanceFollowRedirects = true
+                // 只取开头一小段：支持 Range 的服务器直接 206 返回部分内容
+                setRequestProperty("Range", "bytes=0-${DownloadSourcePolicy.PROBE_MAX_BYTES - 1}")
+                setRequestProperty("User-Agent", DownloadPolicy.USER_AGENT)
+            }
+        } catch (t: Throwable) {
+            Logs.d(TAG, "测速建连失败（proxy=$viaProxy）：${t.javaClass.simpleName}")
+            return DownloadSourcePolicy.SourceProbe(url, reachable = false, bytesRead = 0L, elapsedMillis = 1L)
+        }
+
+        var bytesRead = 0L
+        var reachable = false
+        try {
+            val code = connection.responseCode
+            if (code in 200..299) {
+                val deadlineNs = startedNs + DownloadSourcePolicy.PROBE_MAX_DURATION_MS * 1_000_000L
+                val buffer = ByteArray(PROBE_BUFFER_BYTES)
+                connection.inputStream.use { input ->
+                    while (bytesRead < DownloadSourcePolicy.PROBE_MAX_BYTES && System.nanoTime() < deadlineNs) {
+                        val want = minOf(
+                            buffer.size.toLong(),
+                            DownloadSourcePolicy.PROBE_MAX_BYTES - bytesRead,
+                        ).toInt()
+                        val read = input.read(buffer, 0, want)
+                        if (read < 0) break
+                        bytesRead += read
+                    }
+                }
+                reachable = bytesRead > 0L
+            } else {
+                Logs.d(TAG, "测速响应异常 HTTP $code（proxy=$viaProxy）")
+            }
+        } catch (t: Throwable) {
+            // 直连被墙常见表现为连接/读取超时：这里只记类型，按不可达处理
+            Logs.d(TAG, "测速失败（proxy=$viaProxy）：${t.javaClass.simpleName}")
+        } finally {
+            runCatching { connection.disconnect() }
+        }
+        val elapsedMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
+        return DownloadSourcePolicy.SourceProbe(
+            url = url,
+            reachable = reachable,
+            bytesRead = bytesRead,
+            elapsedMillis = elapsedMs,
+        )
+    }
+
+    /** 记录各源测速结果（只含来源类型与数值，不含任何敏感信息） */
+    private fun logProbeSummary(probes: Map<String, DownloadSourcePolicy.SourceProbe>) {
+        for (probe in probes.values) {
+            val kind = if (probe.url.startsWith(DownloadUrls.PROXY_PREFIX)) "加速源" else "官方直连"
+            Logs.i(
+                TAG,
+                "下载前测速 $kind：reachable=${probe.reachable} " +
+                    "${probe.bytesRead}B/${probe.elapsedMillis}ms ≈${probe.speedBytesPerSec}B/s",
+            )
+        }
     }
 
     /** 从单个地址下载完整文件；返回是否成功。半成品与连接在内部清理。 */
@@ -249,5 +405,8 @@ class HttpApkDownloader : ApkDownloader {
         private const val TAG = "ApkDownloader"
         private const val BUFFER_BYTES = 16 * 1024
         private const val PART_SUFFIX = ".part"
+
+        /** 测速读缓冲（小于总测速上限即可，8KB 一读便于尽快命中时间窗） */
+        private const val PROBE_BUFFER_BYTES = 8 * 1024
     }
 }

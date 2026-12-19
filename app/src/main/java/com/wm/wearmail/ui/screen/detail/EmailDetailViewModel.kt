@@ -32,6 +32,8 @@ import kotlinx.coroutines.launch
  */
 data class RenderSettings(
     val htmlEnabled: Boolean,
+    /** HTML 正文是否使用白色背景（默认开启，白底深色字） */
+    val htmlWhiteBackgroundEnabled: Boolean,
     val remoteImagesEnabled: Boolean,
     val openLinksInBrowser: Boolean,
     /** 垃圾邮件是否允许图片与链接（默认关闭） */
@@ -55,6 +57,8 @@ data class DetailUiState(
     val html: String? = null,
     /** 设置：是否渲染 HTML（默认开启，见 AppSettings.htmlRenderingEnabled） */
     val htmlEnabled: Boolean = false,
+    /** 设置：HTML 渲染时是否使用白色背景（默认开启，白底深色字） */
+    val htmlWhiteBackgroundEnabled: Boolean = true,
     /** 设置：HTML 渲染时是否允许加载远程图片 */
     val remoteImagesEnabled: Boolean = false,
     /** 设置：点击邮件内链接是否用浏览器打开（默认关闭，见 AppSettings.openLinksInBrowser） */
@@ -64,6 +68,8 @@ data class DetailUiState(
     val loadingBody: Boolean = false,
     val loadingMail: Boolean = true,
     val error: String? = null,
+    /** 删除邮件失败的原因（一次性提示，屏幕层用浮层展示后清除） */
+    val deleteError: String? = null,
     val deleted: Boolean = false,
 ) {
     /** 邮件确实已不存在（而非首帧尚未读到），用于显示「邮件已删除」空态 */
@@ -124,6 +130,7 @@ class EmailDetailViewModel(
         .map {
             RenderSettings(
                 htmlEnabled = it.htmlRenderingEnabled,
+                htmlWhiteBackgroundEnabled = it.htmlWhiteBackgroundEnabled,
                 remoteImagesEnabled = it.remoteImagesEnabled,
                 openLinksInBrowser = it.openLinksInBrowser,
                 junkMailMediaEnabled = it.junkMailMediaEnabled,
@@ -131,6 +138,9 @@ class EmailDetailViewModel(
         }
 
     private val deleted = MutableStateFlow(false)
+
+    /** 删除失败提示：失败时置为面向用户的原因，屏幕层展示后调用 [clearDeleteError] 清空 */
+    private val deleteError = MutableStateFlow<String?>(null)
 
     /** 是否已经从数据库读到过首帧邮件（区分「尚未加载」与「真的不存在」） */
     private val mailObserved = MutableStateFlow(false)
@@ -205,18 +215,21 @@ class EmailDetailViewModel(
         bodyAndRendering,
         deleted,
         mailObserved,
-    ) { mail, (body, html, rendering), isDeleted, observed ->
+        deleteError,
+    ) { mail, (body, html, rendering), isDeleted, observed, removeError ->
         DetailUiState(
             mail = mail,
             body = (body as? BodyState.Loaded)?.text,
             html = html,
             htmlEnabled = rendering.htmlEnabled,
+            htmlWhiteBackgroundEnabled = rendering.htmlWhiteBackgroundEnabled,
             remoteImagesEnabled = rendering.remoteImagesEnabled,
             openLinksInBrowser = rendering.openLinksInBrowser,
             junkMailMediaEnabled = rendering.junkMailMediaEnabled,
             loadingBody = body is BodyState.Loading,
             loadingMail = !observed,
             error = (body as? BodyState.Failed)?.message,
+            deleteError = removeError,
             deleted = isDeleted,
         )
     }.stateIn(
@@ -314,8 +327,15 @@ class EmailDetailViewModel(
                 .onSuccess { deleted.value = true }
                 .onFailure { throwable ->
                     Logs.w(TAG, "删除失败 emailId=$emailId type=${throwable.javaClass.simpleName}")
+                    // 失败不能静默：详情页用浮层把原因告诉用户（离线、服务器拒绝等）
+                    deleteError.value = throwable.toMailError("删除邮件失败").userMessage
                 }
         }
+    }
+
+    /** 屏幕层展示完删除失败提示后清除（避免重新进入页面时重复弹出） */
+    fun clearDeleteError() {
+        deleteError.value = null
     }
 
     companion object {

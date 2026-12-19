@@ -64,6 +64,15 @@ class SyncEngine(private val container: AppContainer) : SyncService {
     /** 同步互斥锁：保证任何时刻只有一个同步任务在运行 */
     private val syncMutex = Mutex()
 
+    /**
+     * 发信互斥锁：界面发送（[send]）与自动补投草稿（[flushPendingDrafts] / [sendDraft]）
+     * 串行执行，避免同一封草稿被「用户点重试」与「后台自动补投」同时发出两次。
+     *
+     * 与 [syncMutex] 分开的原因：[syncAll] 持锁期间会调用 [flushPendingDrafts]，
+     * 若两者共用同一把不可重入的 Mutex 会死锁。
+     */
+    private val deliveryMutex = Mutex()
+
     /** 前台定时同步循环的 Job（只取消这个 Job，不取消 container.scope 本身） */
     @Volatile
     private var foregroundJob: Job? = null
@@ -76,7 +85,8 @@ class SyncEngine(private val container: AppContainer) : SyncService {
         // 重复调用（例如 Activity 反复 onStart）时先停掉旧循环，避免多份定时器叠加
         stopForegroundLoop()
         foregroundJob = scope.launch {
-            // 首次立即同步一次（启动同步），此路径不推送新邮件通知
+            // 首次立即同步一次（启动同步）：首次同步（本地无基准）只建基线不通知存量邮件；
+            // 已有基准时按真实新入库的未读邮件通知（不再按 reason 一律静默）
             runSyncQuietly(SyncReason.STARTUP, "启动同步失败")
             while (isActive) {
                 val minutes = container.settings.settings.value.foregroundSyncMinutes
@@ -294,6 +304,12 @@ class SyncEngine(private val container: AppContainer) : SyncService {
                 val error = body.exceptionOrNull()?.toMailError("正文下载失败")
                     ?: MailError.Unknown("正文下载失败")
                 Logs.w(TAG, "正文下载失败：emailId=$emailId uid=${meta.uid} ${error.userMessage}")
+                // 已有缓存的纯文本（例如开启 HTML 渲染后补取 HTML 失败）仍可阅读：
+                // 有网但 IMAP 失败时回退到本地缓存，避免「之前能看、现在反而打不开」
+                if (cachedText != null) {
+                    Logs.i(TAG, "正文下载失败，改用已缓存纯文本：emailId=$emailId")
+                    return Result.success(cachedText)
+                }
             }
             body.map { it.plainText }
         } catch (cancel: CancellationException) {
@@ -381,10 +397,22 @@ class SyncEngine(private val container: AppContainer) : SyncService {
         to: String,
         subject: String,
         body: String,
-    ): Result<Unit> {
+        draftId: Long?,
+    ): SendOutcome = deliveryMutex.withLock {
+        sendLocked(accountId, to, subject, body, draftId)
+    }
+
+    /** 直接发送的实现；调用方必须已持有 [deliveryMutex] */
+    private suspend fun sendLocked(
+        accountId: Long,
+        to: String,
+        subject: String,
+        body: String,
+        draftId: Long?,
+    ): SendOutcome {
         val recipient = to.trim()
         if (recipient.isEmpty()) {
-            return Result.failure(MailError.Config("收件人不能为空"))
+            return SendOutcome.Failed(MailError.Config("收件人不能为空"), draftId)
         }
 
         // 需求为「正文建议 500 字以内」：这里选择截断而不是拒绝发送（截断优于丢内容），
@@ -398,16 +426,24 @@ class SyncEngine(private val container: AppContainer) : SyncService {
 
         return try {
             val account = container.accounts.account(accountId)
-                ?: return Result.failure(MailError.Config("账户不存在，请重新配置"))
+                ?: return SendOutcome.Failed(MailError.Config("账户不存在，请重新配置"), draftId)
+
+            // 同一封草稿可能已在后台自动补投成功（草稿行随之删除）：此时不能再发一次。
+            // 放在账户校验之后判断，避免「账户被删、草稿被级联删除」被误判为已发送。
+            if (draftId != null && container.drafts.draft(draftId) == null) {
+                Logs.i(TAG, "草稿已投递或已删除，跳过重复发送：draftId=$draftId")
+                return SendOutcome.Sent
+            }
 
             if (!isNetworkAvailable()) {
                 // 明确无网络时直接落草稿，不必白等 10 秒连接超时
-                return saveDraftAndFail(
+                return failAndSaveDraft(
                     accountId = accountId,
                     to = recipient,
                     subject = subject,
                     body = safeBody,
-                    error = MailError.Network("网络不可用，已存为草稿"),
+                    error = draftSavedError(MailError.Network("网络不可用")),
+                    draftId = draftId,
                 )
             }
 
@@ -425,32 +461,42 @@ class SyncEngine(private val container: AppContainer) : SyncService {
                     runQuietly("记录常用联系人失败") {
                         container.contacts.record(null, recipient)
                     }
+                    // 这封信已经发出：删掉对应的失败草稿，避免下次同步又把它补投一遍
+                    if (draftId != null) {
+                        runQuietly("清理已发送草稿失败") { container.drafts.delete(draftId) }
+                    }
                     Logs.i(TAG, "邮件已发送：账户=$accountId")
-                    Result.success(Unit)
+                    SendOutcome.Sent
                 },
                 onFailure = { throwable ->
-                    val error = throwable.toMailError("发送失败")
+                    val error = draftSavedError(throwable.toMailError("发送失败"))
                     Logs.w(TAG, "发送失败，转为草稿：账户=$accountId", error)
-                    saveDraftAndFail(
+                    failAndSaveDraft(
                         accountId = accountId,
                         to = recipient,
                         subject = subject,
                         body = safeBody,
-                        error = draftSavedError(error),
+                        error = error,
+                        draftId = draftId,
                     )
                 },
             )
         } catch (cancel: CancellationException) {
             throw cancel
         } catch (t: Throwable) {
-            val error = t.toMailError("发送失败")
+            val error = draftSavedError(t.toMailError("发送失败"))
             Logs.w(TAG, "发送异常：账户=$accountId", error)
             // 任何意外都要保证内容不丢
-            saveDraftAndFail(accountId, recipient, subject, safeBody, draftSavedError(error))
+            failAndSaveDraft(accountId, recipient, subject, safeBody, error, draftId)
         }
     }
 
-    override suspend fun sendDraft(draftId: Long): Result<Unit> {
+    override suspend fun sendDraft(draftId: Long): Result<Unit> = deliveryMutex.withLock {
+        sendDraftLocked(draftId)
+    }
+
+    /** 投递指定草稿的实现；调用方必须已持有 [deliveryMutex] */
+    private suspend fun sendDraftLocked(draftId: Long): Result<Unit> {
         return try {
             val draft = container.drafts.draft(draftId)
                 ?: return Result.failure(MailError.Config("草稿不存在或已被删除"))
@@ -508,10 +554,10 @@ class SyncEngine(private val container: AppContainer) : SyncService {
         }
     }
 
-    override suspend fun flushPendingDrafts(): Int {
+    override suspend fun flushPendingDrafts(): Int = deliveryMutex.withLock {
         if (!isNetworkAvailable()) {
             Logs.d(TAG, "当前无网络，跳过待发草稿投递")
-            return 0
+            return@withLock 0
         }
         val pending = try {
             container.drafts.pending()
@@ -519,14 +565,14 @@ class SyncEngine(private val container: AppContainer) : SyncService {
             throw cancel
         } catch (t: Throwable) {
             Logs.w(TAG, "读取待发草稿失败", t)
-            return 0
+            return@withLock 0
         }
 
         var sent = 0
         for (draft in pending) {
-            // 单封草稿失败不能中断整批投递
+            // 单封草稿失败不能中断整批投递；已持有 deliveryMutex，直接调用内部实现
             val result = try {
-                sendDraft(draft.id)
+                sendDraftLocked(draft.id)
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (t: Throwable) {
@@ -535,7 +581,7 @@ class SyncEngine(private val container: AppContainer) : SyncService {
             }
             if (result.isSuccess) sent++
         }
-        return sent
+        sent
     }
 
     // ------------------------------------------------------------------
@@ -597,7 +643,8 @@ class SyncEngine(private val container: AppContainer) : SyncService {
         startedAt: Long,
     ): AccountSyncResult {
         val lastUid = container.emails.latestUid(account.id, Account.FOLDER_INBOX)
-        val fetched = if (lastUid <= 0L) {
+        val isFirstSync = lastUid <= 0L
+        val fetched = if (isFirstSync) {
             // 首次同步：只拉最新 50 封元数据（绝不下载正文）
             Logs.d(TAG, "账户 ${account.id} 首次同步，拉取最近 $FIRST_SYNC_LIMIT 封")
             container.imap.fetchRecent(account, secrets, Account.FOLDER_INBOX, FIRST_SYNC_LIMIT)
@@ -647,12 +694,15 @@ class SyncEngine(private val container: AppContainer) : SyncService {
 
         runQuietly("更新最近同步时间失败") { container.accounts.touchLastSync(account.id) }
 
-        // 新邮件通知：启动同步不提醒（首次可能一次性入库 50 封）；每轮最多 3 条
-        if (reason != SyncReason.STARTUP && newCount > 0) {
+        // 新邮件通知：**只以「是否首次同步」为准**，与触发原因无关 ——
+        // 首次同步（本地还没有收件箱基准，一次性入库 50 封存量邮件）不提醒；
+        // 之后的任何同步（包括应用回到前台时的启动同步）新入库的邮件都要提醒，
+        // 否则离开应用期间到达的新邮件会在重新打开时被静默吞掉。
+        if (!isFirstSync && newCount > 0) {
             notifyNewMails(account, metas)
         }
 
-        Logs.i(TAG, "账户 ${account.id} 同步完成：新入库 $newCount 封")
+        Logs.i(TAG, "账户 ${account.id} 同步完成（${reason.label}）：新入库 $newCount 封")
         return AccountSyncResult(
             accountId = account.id,
             success = true,
@@ -676,7 +726,8 @@ class SyncEngine(private val container: AppContainer) : SyncService {
             } ?: return
 
             recent.asSequence()
-                .filter { it.uid in newUids }
+                // 已被其他客户端读过的新邮件（远端已是 \Seen）不重复打扰
+                .filter { it.uid in newUids && !it.isRead }
                 .sortedByDescending { it.dateMillis }
                 .take(MAX_NOTIFICATIONS_PER_SYNC)
                 .forEach { meta -> container.notifications.notifyNewMail(account, meta) }
@@ -718,28 +769,39 @@ class SyncEngine(private val container: AppContainer) : SyncService {
         return Result.success(Unit)
     }
 
-    /** 发送失败时保存草稿，并把「已存为草稿」的信息带回给调用方 */
-    private suspend fun saveDraftAndFail(
+    /**
+     * 发送失败时保存草稿，并把「已存为草稿」的信息与草稿 id 带回给调用方。
+     *
+     * 去重规则（避免反复失败堆出一串相同草稿）：
+     * 1. 调用方传了 [draftId] 且该草稿仍存在 → 原地更新它（保留原 createdAt）；
+     * 2. 否则按「账户 + 收件人 + 主题 + 正文」查找已存在的同内容草稿 → 更新它；
+     * 3. 都没有才插入新行。
+     */
+    private suspend fun failAndSaveDraft(
         accountId: Long,
         to: String,
         subject: String,
         body: String,
         error: MailError,
-    ): Result<Unit> {
-        val draftId = runCatchingQuietly("保存草稿失败") {
+        draftId: Long?,
+    ): SendOutcome.Failed {
+        val savedId = runCatchingQuietly("保存草稿失败") {
+            val existing = draftId?.let { id -> container.drafts.draft(id) }
+                ?: container.drafts.findMatchingUnsent(accountId, to, subject, body)
             container.drafts.save(
                 Draft(
+                    id = existing?.id ?: 0L,
                     accountId = accountId,
                     to = to,
                     subject = subject,
                     body = body,
-                    createdAt = System.currentTimeMillis(),
+                    createdAt = existing?.createdAt?.takeIf { it > 0L } ?: System.currentTimeMillis(),
                     lastError = error.userMessage,
                 ),
             )
         }
-        Logs.w(TAG, "发送失败：${error.userMessage}（草稿 id=${draftId ?: -1L}）")
-        return Result.failure(error)
+        Logs.w(TAG, "发送失败：${error.userMessage}（草稿 id=${savedId ?: -1L}）")
+        return SendOutcome.Failed(error, savedId)
     }
 
     /** 草稿投递失败：记录失败原因后返回失败 */
@@ -750,14 +812,25 @@ class SyncEngine(private val container: AppContainer) : SyncService {
         return Result.failure(error)
     }
 
-    /** 给错误消息补上「已存为草稿」，让 UI 能明确告知用户内容没丢 */
+    /**
+     * 给错误消息补上「已存为草稿」，让 UI 能明确告知用户内容没丢。
+     *
+     * 注意必须同时设置 customUserMessage：`Network / Timeout / Protocol / Config`
+     * 的默认 userMessage 是固定通用文案，只改 message 不会显示给用户（历史缺陷）。
+     */
     private fun draftSavedError(error: MailError): MailError = when (error) {
-        is MailError.Network -> MailError.Network("网络不可用，已存为草稿", error)
-        is MailError.Timeout -> MailError.Timeout("连接超时，已存为草稿", error)
-        is MailError.Auth -> MailError.Auth("账号或密码/授权码错误，已存为草稿", error)
-        is MailError.Protocol -> MailError.Protocol("服务器响应异常，已存为草稿", error)
-        is MailError.Config -> MailError.Config("服务器地址或端口配置有误，已存为草稿", error)
-        is MailError.Unknown -> MailError.Unknown("发送失败，已存为草稿", error)
+        is MailError.Network ->
+            MailError.Network("网络不可用，已存为草稿", error, customUserMessage = "网络不可用，已存为草稿")
+        is MailError.Timeout ->
+            MailError.Timeout("连接超时，已存为草稿", error, customUserMessage = "连接超时，已存为草稿")
+        is MailError.Auth ->
+            MailError.Auth("账号或密码/授权码错误，已存为草稿", error, customUserMessage = "账号或密码/授权码错误，已存为草稿")
+        is MailError.Protocol ->
+            MailError.Protocol("服务器响应异常，已存为草稿", error, customUserMessage = "服务器响应异常，已存为草稿")
+        is MailError.Config ->
+            MailError.Config("服务器地址或端口配置有误，已存为草稿", error, customUserMessage = "服务器地址或端口配置有误，已存为草稿")
+        is MailError.Unknown ->
+            MailError.Unknown("发送失败，已存为草稿", error, customUserMessage = "发送失败，已存为草稿")
     }
 
     /** 收件人字符串（草稿可能保存多个，用逗号/分号分隔）解析为地址列表 */

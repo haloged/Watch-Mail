@@ -347,6 +347,17 @@ fun SettingsScreen(
 
             // 仅当 HTML 渲染开启时才出现：远程图片常被当作追踪像素，默认屏蔽
             if (state.settings.htmlRenderingEnabled) {
+                // 白色背景（默认开启）：多数邮件按白底深色字排版，黑底会让正文难以辨认
+                settingsSlot(index++, listState) { modifier ->
+                    SwitchButton(
+                        checked = state.settings.htmlWhiteBackgroundEnabled,
+                        onCheckedChange = { vm.setHtmlWhiteBackground(it) },
+                        modifier = modifier.fillMaxWidth(),
+                        secondaryLabel = { Text(text = "白底深色字，更易读", maxLines = 1) },
+                        label = { Text(text = "白色背景", maxLines = 1) },
+                    )
+                }
+
                 settingsSlot(index++, listState) { modifier ->
                     SwitchButton(
                         checked = state.settings.remoteImagesEnabled,
